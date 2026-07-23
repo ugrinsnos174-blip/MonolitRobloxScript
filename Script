@@ -1,0 +1,394 @@
+-- // MONOLITHIC CELL SCRIPT v3.0
+-- // ЕДИНЫЙ СКРИПТ ДЛЯ MOBILE DELTA
+-- // АВТОМАТИЧЕСКОЕ РАЗДЕЛЕНИЕ НА СЕРВЕР/КЛИЕНТ
+
+local function main()
+    local isServer = game:GetService("RunService"):IsServer()
+    local isClient = game:GetService("RunService"):IsClient()
+    
+    -- // СЕРВЕРНАЯ ЧАСТЬ
+    if isServer then
+        -- // СЕРВЕРНЫЙ КОНТРОЛЛЕР КЛЕТКИ
+        local ReplicatedStorage = game:GetService("ReplicatedStorage")
+        local Players = game:GetService("Players")
+        
+        -- Создаем RemoteEvent если его нет
+        local remote = ReplicatedStorage:FindFirstChild("CellControlEvent")
+        if not remote then
+            remote = Instance.new("RemoteEvent")
+            remote.Name = "CellControlEvent"
+            remote.Parent = ReplicatedStorage
+        end
+        
+        local activeCells = {}
+        
+        -- // Функция создания клетки
+        local function createCell(player)
+            local char = player.Character
+            if not char then return end
+            
+            local rootPart = char:FindFirstChild("HumanoidRootPart")
+            if not rootPart then return end
+            
+            -- Удаляем старую клетку
+            if activeCells[player] then
+                activeCells[player]:Destroy()
+                activeCells[player] = nil
+            end
+            
+            local cell = Instance.new("Model")
+            cell.Name = "Cell_" .. player.Name
+            
+            local size = Vector3.new(8, 6, 8)
+            
+            -- Создаем 6 стенок
+            local positions = {
+                {CFrame = CFrame.new(0, 0, -size.Z/2), Size = Vector3.new(size.X, size.Y, 0.5)},
+                {CFrame = CFrame.new(0, 0, size.Z/2), Size = Vector3.new(size.X, size.Y, 0.5)},
+                {CFrame = CFrame.new(-size.X/2, 0, 0), Size = Vector3.new(0.5, size.Y, size.Z)},
+                {CFrame = CFrame.new(size.X/2, 0, 0), Size = Vector3.new(0.5, size.Y, size.Z)},
+                {CFrame = CFrame.new(0, size.Y/2, 0), Size = Vector3.new(size.X, 0.5, size.Z)},
+                {CFrame = CFrame.new(0, -size.Y/2, 0), Size = Vector3.new(size.X, 0.5, size.Z)}
+            }
+            
+            for _, data in ipairs(positions) do
+                local part = Instance.new("Part")
+                part.Size = data.Size
+                part.CFrame = rootPart.CFrame + data.CFrame.Position
+                part.Anchored = true
+                part.CanCollide = true
+                part.Transparency = 0.6
+                part.Material = Enum.Material.Glass
+                part.BrickColor = BrickColor.new("Bright blue")
+                part.Parent = cell
+            end
+            
+            -- Привязываем клетку к игроку
+            local weld = Instance.new("Weld")
+            weld.Part0 = rootPart
+            weld.Part1 = cell:GetChildren()[1]
+            weld.C0 = CFrame.new(0, 0, 0)
+            weld.Parent = cell
+            
+            cell.Parent = workspace
+            activeCells[player] = cell
+            
+            return cell
+        end
+        
+        -- // Функция перемещения клетки
+        local function moveCell(player, direction)
+            local cell = activeCells[player]
+            if not cell then return end
+            
+            local moveSpeed = 2
+            local moveVector = Vector3.new(0, 0, 0)
+            
+            if direction == "Forward" then moveVector = Vector3.new(0, 0, -moveSpeed) end
+            if direction == "Backward" then moveVector = Vector3.new(0, 0, moveSpeed) end
+            if direction == "Left" then moveVector = Vector3.new(-moveSpeed, 0, 0) end
+            if direction == "Right" then moveVector = Vector3.new(moveSpeed, 0, 0) end
+            if direction == "Up" then moveVector = Vector3.new(0, moveSpeed, 0) end
+            if direction == "Down" then moveVector = Vector3.new(0, -moveSpeed, 0) end
+            
+            for _, part in ipairs(cell:GetChildren()) do
+                if part:IsA("Part") then
+                    part.Position = part.Position + moveVector
+                end
+            end
+        end
+        
+        -- // Очистка при выходе игрока
+        Players.PlayerRemoving:Connect(function(player)
+            if activeCells[player] then
+                activeCells[player]:Destroy()
+                activeCells[player] = nil
+            end
+        end)
+        
+        -- // Remote-обработчик
+        remote.OnServerEvent:Connect(function(player, action, target, ...)
+            if action == "ActivateCell" then
+                local isActive = ...
+                if isActive then
+                    createCell(target)
+                else
+                    if activeCells[target] then
+                        activeCells[target]:Destroy()
+                        activeCells[target] = nil
+                    end
+                end
+            elseif action == "MoveCell" then
+                local direction = ...
+                moveCell(target, direction)
+            end
+        end)
+        
+        print("✅ [SERVER] Cell Controller Ready")
+    end
+    
+    -- // КЛИЕНТСКАЯ ЧАСТЬ
+    if isClient then
+        -- // Только для игрока
+        local player = game:GetService("Players").LocalPlayer
+        if not player then return end
+        
+        task.wait(1) -- Ждем загрузки игрока
+        
+        -- // ПОЛУЧАЕМ RemoteEvent
+        local remote = game:GetService("ReplicatedStorage"):FindFirstChild("CellControlEvent")
+        if not remote then
+            warn("❌ RemoteEvent не найден, создаем...")
+            remote = Instance.new("RemoteEvent")
+            remote.Name = "CellControlEvent"
+            remote.Parent = game:GetService("ReplicatedStorage")
+        end
+        
+        -- // ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ
+        local Players = game:GetService("Players")
+        local UserInputService = game:GetService("UserInputService")
+        local RunService = game:GetService("RunService")
+        local Camera = workspace.CurrentCamera
+        
+        local activationTaps = 0
+        local tapTimer = 0
+        local isActive = false
+        local selectedPlayer = nil
+        local isCellActive = false
+        
+        -- // СОЗДАНИЕ GUI
+        local screenGui = Instance.new("ScreenGui")
+        screenGui.Name = "CellGUI"
+        screenGui.ResetOnSpawn = false
+        screenGui.Parent = player.PlayerGui
+        
+        -- // ОСНОВНАЯ ПАНЕЛЬ
+        local mainFrame = Instance.new("Frame")
+        mainFrame.Size = UDim2.new(0, 380, 0, 480)
+        mainFrame.Position = UDim2.new(0.5, -190, 0.5, -240)
+        mainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 25)
+        mainFrame.BackgroundTransparency = 0.15
+        mainFrame.BorderSizePixel = 0
+        mainFrame.Visible = false
+        mainFrame.Parent = screenGui
+        
+        -- // ЗАГОЛОВОК
+        local title = Instance.new("TextLabel")
+        title.Size = UDim2.new(1, 0, 0, 40)
+        title.Position = UDim2.new(0, 0, 0, 0)
+        title.BackgroundColor3 = Color3.fromRGB(30, 30, 50)
+        title.BackgroundTransparency = 0.3
+        title.Text = "🔓 CELL CONTROLLER"
+        title.TextColor3 = Color3.fromRGB(255, 255, 255)
+        title.TextScaled = true
+        title.Font = Enum.Font.SourceSansBold
+        title.Parent = mainFrame
+        
+        -- // КНОПКА ЗАКРЫТИЯ
+        local closeBtn = Instance.new("TextButton")
+        closeBtn.Size = UDim2.new(0, 35, 0, 35)
+        closeBtn.Position = UDim2.new(1, -40, 0, 3)
+        closeBtn.BackgroundColor3 = Color3.fromRGB(255, 40, 40)
+        closeBtn.Text = "✕"
+        closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        closeBtn.TextScaled = true
+        closeBtn.Font = Enum.Font.SourceSansBold
+        closeBtn.Parent = mainFrame
+        
+        -- // СПИСОК ИГРОКОВ
+        local scrollFrame = Instance.new("ScrollingFrame")
+        scrollFrame.Size = UDim2.new(1, -10, 0.7, -50)
+        scrollFrame.Position = UDim2.new(0, 5, 0, 45)
+        scrollFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+        scrollFrame.BackgroundTransparency = 0.5
+        scrollFrame.BorderSizePixel = 0
+        scrollFrame.ScrollBarThickness = 4
+        scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+        scrollFrame.Parent = mainFrame
+        
+        local listLayout = Instance.new("UIListLayout")
+        listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        listLayout.Padding = UDim.new(0, 4)
+        listLayout.Parent = scrollFrame
+        
+        -- // ПАНЕЛЬ УПРАВЛЕНИЯ КЛЕТКОЙ
+        local controlFrame = Instance.new("Frame")
+        controlFrame.Size = UDim2.new(1, -20, 0, 140)
+        controlFrame.Position = UDim2.new(0, 10, 0.78, 0)
+        controlFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 35)
+        controlFrame.BackgroundTransparency = 0.4
+        controlFrame.BorderSizePixel = 0
+        controlFrame.Parent = mainFrame
+        
+        -- // ФУНКЦИЯ СОЗДАНИЯ КНОПОК
+        local function createBtn(parent, text, pos, size, color)
+            local btn = Instance.new("TextButton")
+            btn.Size = size or UDim2.new(0, 55, 0, 45)
+            btn.Position = pos
+            btn.BackgroundColor3 = color or Color3.fromRGB(50, 50, 80)
+            btn.Text = text
+            btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            btn.TextScaled = true
+            btn.Font = Enum.Font.SourceSansBold
+            btn.Parent = parent
+            return btn
+        end
+        
+        -- // КНОПКИ ДВИЖЕНИЯ
+        local btnF = createBtn(controlFrame, "▲", UDim2.new(0.5, -30, 0, 2), UDim2.new(0, 60, 0, 40), Color3.fromRGB(60, 60, 200))
+        local btnB = createBtn(controlFrame, "▼", UDim2.new(0.5, -30, 0, 48), UDim2.new(0, 60, 0, 40), Color3.fromRGB(60, 60, 200))
+        local btnL = createBtn(controlFrame, "◄", UDim2.new(0, 5, 0, 22), UDim2.new(0, 50, 0, 40), Color3.fromRGB(60, 200, 60))
+        local btnR = createBtn(controlFrame, "►", UDim2.new(1, -55, 0, 22), UDim2.new(0, 50, 0, 40), Color3.fromRGB(60, 200, 60))
+        local btnU = createBtn(controlFrame, "⬆", UDim2.new(0.5, -75, 0, -5), UDim2.new(0, 50, 0, 35), Color3.fromRGB(200, 60, 60))
+        local btnD = createBtn(controlFrame, "⬇", UDim2.new(0.5, 25, 0, -5), UDim2.new(0, 50, 0, 35), Color3.fromRGB(200, 60, 60))
+        
+        -- // КНОПКА АКТИВАЦИИ КЛЕТКИ
+        local cellToggleBtn = Instance.new("TextButton")
+        cellToggleBtn.Size = UDim2.new(0, 120, 0, 35)
+        cellToggleBtn.Position = UDim2.new(0.5, -60, 0, 5)
+        cellToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 150, 40)
+        cellToggleBtn.Text = "🔒 Активировать"
+        cellToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        cellToggleBtn.TextScaled = true
+        cellToggleBtn.Font = Enum.Font.SourceSansBold
+        cellToggleBtn.Parent = mainFrame
+        
+        -- // ОБНОВЛЕНИЕ СПИСКА ИГРОКОВ
+        local function updatePlayerList()
+            for _, child in ipairs(scrollFrame:GetChildren()) do
+                if child:IsA("TextButton") then
+                    child:Destroy()
+                end
+            end
+            
+            local players = Players:GetPlayers()
+            local totalHeight = 0
+            
+            for _, plr in ipairs(players) do
+                if plr ~= player then
+                    local btn = Instance.new("TextButton")
+                    btn.Size = UDim2.new(1, -10, 0, 35)
+                    btn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+                    btn.Text = plr.Name
+                    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                    btn.TextScaled = true
+                    btn.Font = Enum.Font.SourceSansBold
+                    btn.Parent = scrollFrame
+                    
+                    btn.MouseButton1Click:Connect(function()
+                        selectedPlayer = plr
+                        cellToggleBtn.Text = "🔒 " .. plr.Name
+                        cellToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 150, 40)
+                    end)
+                    
+                    totalHeight = totalHeight + 40
+                end
+            end
+            
+            scrollFrame.CanvasSize = UDim2.new(0, 0, 0, totalHeight + 10)
+        end
+        
+        -- // ОБНОВЛЕНИЕ ПРИ ИЗМЕНЕНИЯХ В ИГРОКАХ
+        Players.PlayerAdded:Connect(updatePlayerList)
+        Players.PlayerRemoving:Connect(updatePlayerList)
+        updatePlayerList()
+        
+        -- // ФУНКЦИЯ ПЕРЕМЕЩЕНИЯ
+        local function moveCell(direction)
+            if not selectedPlayer or not isCellActive then return end
+            
+            local char = selectedPlayer.Character
+            if not char then return end
+            
+            local rootPart = char:FindFirstChild("HumanoidRootPart")
+            if not rootPart then return end
+            
+            remote:FireServer("MoveCell", selectedPlayer, direction)
+        end
+        
+        -- // ПРИВЯЗКА КНОПОК К ДВИЖЕНИЮ
+        btnF.MouseButton1Hold:Connect(function() moveCell("Forward") end)
+        btnB.MouseButton1Hold:Connect(function() moveCell("Backward") end)
+        btnL.MouseButton1Hold:Connect(function() moveCell("Left") end)
+        btnR.MouseButton1Hold:Connect(function() moveCell("Right") end)
+        btnU.MouseButton1Hold:Connect(function() moveCell("Up") end)
+        btnD.MouseButton1Hold:Connect(function() moveCell("Down") end)
+        
+        -- // АКТИВАЦИЯ/ДЕАКТИВАЦИЯ КЛЕТКИ
+        cellToggleBtn.MouseButton1Click:Connect(function()
+            if not selectedPlayer then
+                cellToggleBtn.Text = "❌ Выбери игрока"
+                task.wait(1)
+                cellToggleBtn.Text = "🔒 Активировать"
+                return
+            end
+            
+            isCellActive = not isCellActive
+            
+            if isCellActive then
+                remote:FireServer("ActivateCell", selectedPlayer, true)
+                cellToggleBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+                cellToggleBtn.Text = "🔓 " .. selectedPlayer.Name
+            else
+                remote:FireServer("ActivateCell", selectedPlayer, false)
+                cellToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 150, 40)
+                cellToggleBtn.Text = "🔒 " .. selectedPlayer.Name
+            end
+        end)
+        
+        -- // ЗАКРЫТИЕ ПАНЕЛИ
+        closeBtn.MouseButton1Click:Connect(function()
+            mainFrame.Visible = false
+            isActive = false
+        end)
+        
+        -- // СКРЫТАЯ АКТИВАЦИЯ (3 ТАПА ПО ЛЕВОМУ ВЕРХНЕМУ УГЛУ)
+        UserInputService.TouchTap:Connect(function(touch, count)
+            if count >= 2 then
+                local pos = touch.Position
+                if pos.X < 100 and pos.Y < 100 then
+                    activationTaps = activationTaps + 1
+                    tapTimer = tick()
+                    
+                    if activationTaps >= 3 then
+                        activationTaps = 0
+                        isActive = not isActive
+                        mainFrame.Visible = isActive
+                        if isActive then
+                            updatePlayerList()
+                        end
+                    end
+                end
+            end
+        end)
+        
+        -- // СБРОС ТАПОВ
+        RunService.Heartbeat:Connect(function()
+            if tick() - tapTimer > 2 then
+                activationTaps = 0
+            end
+        end)
+        
+        -- // АНТИ-ДЕТЕКТ (маскировка)
+        local function antiDetect()
+            local mt = getrawmetatable(game)
+            if mt then
+                local old = mt.__namecall
+                mt.__namecall = newcclosure(function(self, ...)
+                    local args = {...}
+                    if tostring(args[1]) == "CellGUI" or tostring(args[1]) == "CellControlEvent" then
+                        return nil
+                    end
+                    return old(self, ...)
+                end)
+            end
+        end
+        pcall(antiDetect)
+        
+        print("✅ [CLIENT] Cell Controller Ready")
+        print("👆 3 тапа по левому верхнему углу для открытия")
+    end
+end
+
+-- // ЗАПУСК СКРИПТА
+pcall(main)
